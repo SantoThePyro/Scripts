@@ -1,0 +1,109 @@
+"""Import an Alembic file into /obj from a Houdini Python shelf tool."""
+
+import math
+import os
+import re
+
+import hou
+
+
+def create_import(obj, file_path, asset_name, master, scene_scale):
+    """Build the Alembic source and Object Merge, sharing the scene-scale null."""
+    created = []
+    try:
+        if master is None:
+            master = obj.createNode("null", "master_null")
+            created.append(master)
+            master.setColor(hou.Color((1, 0, 0)))
+            master.parm("scale").set(scene_scale)
+
+        source = obj.createNode("geo", f"{asset_name}_Asset", run_init_scripts=False)
+        created.append(source)
+        source.setColor(hou.Color((0, 1, 0.907334)))
+        source.setInput(0, master)
+
+        alembic = source.createNode("alembic", "alembic1")
+        alembic.parm("fileName").set(file_path)
+        output = source.createNode("null", f"Out_{asset_name}")
+        output.setInput(0, alembic)
+        output.setDisplayFlag(True)
+        output.setRenderFlag(True)
+        source.layoutChildren()
+
+        target = obj.createNode("geo", f"{asset_name}_in", run_init_scripts=False)
+        created.append(target)
+        object_merge = target.createNode("object_merge", f"in_{asset_name}")
+        object_merge.parm("objpath1").set(output.path())
+        object_merge.parm("xformtype").set(1)  # Into This Object
+        object_merge.setColor(hou.Color((1, 1, 0)))
+        object_merge.setDisplayFlag(True)
+        object_merge.setRenderFlag(True)
+
+        obj.layoutChildren(items=tuple(created))
+        return target
+    except Exception:
+        if created:
+            obj.deleteItems(tuple(created))
+        raise
+
+
+def main():
+    file_path = hou.ui.selectFile(
+        title="Select Alembic File",
+        file_type=hou.fileType.Alembic,
+        pattern="*.abc",
+        chooser_mode=hou.fileChooserMode.Read,
+    )
+    if not file_path:
+        return
+
+    file_path = file_path.replace("\\", "/")
+    if not os.path.isfile(hou.text.expandString(file_path)):
+        hou.ui.displayMessage("Select an existing Alembic file.")
+        return
+
+    default_name = os.path.splitext(os.path.basename(file_path))[0]
+    button, name = hou.ui.readInput(
+        "Asset name",
+        buttons=("Import", "Cancel"),
+        close_choice=1,
+        initial_contents=default_name,
+    )
+    if button != 0:
+        return
+
+    asset_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", name.strip()).strip("_.-")
+    if not asset_name:
+        hou.ui.displayMessage("Enter an asset name with at least one letter or number.")
+        return
+
+    obj = hou.node("/obj")
+    master = obj.node("master_null")
+    scene_scale = 1.0
+    if master is None:
+        button, scale = hou.ui.readInput(
+            "Scene scale",
+            buttons=("Import", "Cancel"),
+            close_choice=1,
+            initial_contents="1.0",
+        )
+        if button != 0:
+            return
+        try:
+            scene_scale = float(scale)
+        except ValueError:
+            hou.ui.displayMessage("Enter a positive number for the scene scale.")
+            return
+        if not math.isfinite(scene_scale) or scene_scale <= 0:
+            hou.ui.displayMessage("Enter a positive, finite scene scale.")
+            return
+    elif master.type().name() != "null":
+        hou.ui.displayMessage("/obj/master_null already exists and is not a Null object.")
+        return
+
+    with hou.undos.group("Import Alembic"):
+        create_import(obj, file_path, asset_name, master, scene_scale)
+
+
+if "kwargs" in globals() or __name__ == "__main__":
+    main()
